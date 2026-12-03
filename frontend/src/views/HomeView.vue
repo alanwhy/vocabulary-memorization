@@ -53,7 +53,24 @@ const hintText = computed(() => submitError.value || listError.value || placehol
 const hasError = computed(() => !!(submitError.value || listError.value))
 
 const { archiveWord, deleteWord, retryWord } = useWordActions(list, { onRemoved: dropFromStats })
+const unarchivingIds = new Set()
 const { scheduleIfNeeded, stop } = useTranslatingPoll(words, mergeTranslating)
+
+/** 首页录入了已归档单词时，点击「已归档」原地取消归档并留在当前列表。 */
+async function handleUnarchive(w) {
+  if (!w?.archived || unarchivingIds.has(w.id)) return
+  unarchivingIds.add(w.id)
+  try {
+    await apiPost(`/api/words/${w.id}/unarchive`)
+    w.archived = false
+    ElMessage.success('已取消归档')
+    loadStats()
+  } catch {
+    ElMessage.error('取消归档失败，请重试')
+  } finally {
+    unarchivingIds.delete(w.id)
+  }
+}
 
 function dropFromStats(w) {
   stats.value = {
@@ -249,6 +266,7 @@ function handleCorrected(fresh) {
         :loading="loading || !loaded"
         :has-more="hasMore"
         @archive="archiveWord"
+        @unarchive="handleUnarchive"
         @delete="deleteWord"
         @retry="handleRetry"
         @set-important="handleSetImportant"

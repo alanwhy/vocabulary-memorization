@@ -193,8 +193,9 @@ function openLookup(e, word) {
         <button
           v-if="word.archived"
           class="action-btn archived-btn"
-          disabled
-          title="该词已归档，刷新后将从当前列表消失"
+          :disabled="correcting"
+          title="点击取消归档，恢复到背单词列表"
+          @click="$emit('unarchive', word)"
         >
           已归档
         </button>
@@ -400,7 +401,15 @@ function openLookup(e, word) {
 .action-btn.archived-btn {
   color: var(--muted);
   border-color: var(--border);
+}
+.action-btn.archived-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.action-btn:disabled {
   cursor: not-allowed;
+  opacity: 0.6;
 }
 .action-btn.danger {
   color: var(--danger);

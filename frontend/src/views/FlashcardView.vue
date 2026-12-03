@@ -9,6 +9,7 @@ import { speakWord, speakExample, stopSpeech, isSpeechLoading } from '@/composab
 import { tokenizeExample, splitWordRef } from '@/utils/highlight'
 import { countBadgeClass, reviewColorStyle } from '@/utils/reviewLevel'
 import WordCorrectionButton from '@/components/word/WordCorrectionButton.vue'
+import ResultWordDetailPopover from '@/components/flashcard/ResultWordDetailPopover.vue'
 import { splitGlosses } from '@/utils/gloss'
 
 const speechSource = 'flashcard'
@@ -112,7 +113,7 @@ const RATINGS = [
   { key: 'good', shortcut: '3', label: '记住', resultLabel: '认识', emoji: '✅', type: 'success' },
 ]
 
-// 结果只回顾待加强的词，释义和读音复用本组卡片数据，不带例句或学习记录。
+// 结果只回顾待加强的词，释义、读音及悬停详情复用本组卡片数据，无需额外请求。
 const resultGroups = computed(() =>
   RATINGS.filter((rating) => rating.key !== 'good').map((rating) => ({
     ...rating,
@@ -124,9 +125,92 @@ const resultGroups = computed(() =>
         displayWord: word.display_word,
         phonetic: (word.senses || []).find((sense) => sense.phonetic)?.phonetic || '',
         translation: (word.senses || []).map((sense) => sense.translation).filter(Boolean).join('；'),
+        raw: word,
       })),
   })),
 )
+
+const hoveredWord = ref(null)
+const hoveredAnchor = ref(null)
+const detailPopoverRef = ref(null)
+let pointerOverResult = false
+let pointerOverPopover = false
+let hoverCloseTimer = null
+
+/** 取消挂起的悬停详情关闭定时器。 */
+function cancelHoverClose() {
+  if (hoverCloseTimer) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+}
+
+/** 立即关闭结果条目悬停详情并重置指针状态。 */
+function clearHoveredWord() {
+  cancelHoverClose()
+  pointerOverResult = false
+  pointerOverPopover = false
+  hoveredWord.value = null
+  hoveredAnchor.value = null
+}
+
+/** 延迟关闭详情浮层，给指针从条目移入浮层留出过渡窗口；查词浮层打开期间暂不收起。 */
+function scheduleHoverClose() {
+  cancelHoverClose()
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = null
+    if (!pointerOverResult && !pointerOverPopover && !lookup.state.open) {
+      hoveredWord.value = null
+      hoveredAnchor.value = null
+    }
+  }, 120)
+}
+
+/** 悬停到不认识或模糊条目时展示对应单词完整详情。 */
+function onResultWordEnter(event, item) {
+  cancelHoverClose()
+  pointerOverResult = true
+  hoveredWord.value = item.raw
+  hoveredAnchor.value = event.currentTarget
+}
+
+/** 离开结果条目时触发延迟关闭，便于平滑移入浮层。 */
+function onResultWordLeave() {
+  pointerOverResult = false
+  scheduleHoverClose()
+}
+
+/** 指针进入详情浮层时取消关闭以支持滚动与点击交互。 */
+function onPopoverEnter() {
+  cancelHoverClose()
+  pointerOverPopover = true
+}
+
+/** 指针离开详情浮层时触发延迟关闭。 */
+function onPopoverLeave() {
+  pointerOverPopover = false
+  scheduleHoverClose()
+}
+
+/** 窗口滚动或缩放时同步浮层位置；若锚点滚出视口且未悬停在浮层内则收起。 */
+function onViewportChange() {
+  if (!hoveredWord.value || !hoveredAnchor.value) return
+  const rect = hoveredAnchor.value.getBoundingClientRect()
+  const outOfView = rect.bottom < 0 || rect.top > window.innerHeight
+  if (outOfView && !pointerOverPopover) {
+    clearHoveredWord()
+    return
+  }
+  detailPopoverRef.value?.updatePosition()
+}
+
+watch(finished, (isFinished) => {
+  if (!isFinished) clearHoveredWord()
+})
+
+watch(() => lookup.state.open, (isOpen) => {
+  if (!isOpen && !pointerOverResult && !pointerOverPopover) scheduleHoverClose()
+})
 
 // 新卡片或纠错后的新词键自动朗读一次；翻面及普通内容补全不重复触发
 watch(() => current.value ? `${current.value.id}:${current.value.word_key}` : '', () => {
@@ -161,13 +245,18 @@ function onShortcut(event) {
 
 let contentTimer
 onBeforeUnmount(() => {
+  clearHoveredWord()
   stopSpeech(speechSource)
   clearInterval(contentTimer)
   window.removeEventListener('keydown', onShortcut, true)
+  window.removeEventListener('scroll', onViewportChange)
+  window.removeEventListener('resize', onViewportChange)
 })
 
 onMounted(() => {
   window.addEventListener('keydown', onShortcut, true)
+  window.addEventListener('scroll', onViewportChange, { passive: true })
+  window.addEventListener('resize', onViewportChange, { passive: true })
   ensureQueue()
   refreshContent()
   contentTimer = setInterval(refreshContent, 2000)
@@ -208,7 +297,14 @@ onMounted(() => {
       <section v-for="group in resultGroups" :key="group.key" class="result-group" :aria-labelledby="`result-${group.key}`">
         <h3 :id="`result-${group.key}`">{{ group.resultLabel }} <span>{{ group.words.length }} 个</span></h3>
         <ul v-if="group.words.length" class="result-words">
-          <li v-for="word in group.words" :key="word.id" class="result-word">
+          <li
+            v-for="word in group.words"
+            :key="word.id"
+            class="result-word"
+            :class="{ active: hoveredWord?.id === word.id }"
+            @mouseenter="onResultWordEnter($event, word)"
+            @mouseleave="onResultWordLeave"
+          >
             <div class="result-word-head">
               <strong>{{ word.displayWord }}</strong>
               <span class="result-pronunciation">
@@ -221,6 +317,14 @@ onMounted(() => {
         </ul>
         <p v-else class="result-empty">本组没有{{ group.resultLabel }}的单词</p>
       </section>
+
+      <ResultWordDetailPopover
+        ref="detailPopoverRef"
+        :word="hoveredWord"
+        :anchor-el="hoveredAnchor"
+        @mouseenter="onPopoverEnter"
+        @mouseleave="onPopoverLeave"
+      />
 
       <div class="result-actions">
         <button v-if="retryCount" class="reload-btn retry-btn" :disabled="submitting" @click="restartGroup">
@@ -465,10 +569,16 @@ onMounted(() => {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--card-bg);
+  overflow: hidden;
 }
 .result-word {
   padding: 14px 16px;
   overflow-wrap: anywhere;
+  transition: background 0.15s;
+}
+.result-word:hover,
+.result-word.active {
+  background: var(--accent-soft);
 }
 .result-word + .result-word {
   border-top: 1px solid var(--border);
